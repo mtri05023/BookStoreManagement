@@ -13,25 +13,17 @@ public class SalesReport {
         this.input = input;
         this.state = state;
     }
-    public void show() {
-        while (true) {
-            InputHelper.options("THỐNG KÊ DOANH THU", "Doanh thu hôm nay", "Doanh thu theo ngày", "Doanh thu theo tháng",
-                    "Doanh thu theo năm", "Doanh thu theo khoảng thời gian", "Số lượng sách bán ra", "Doanh thu từng sách",
-                    "Top sách bán chạy", "Thống kê hóa đơn", "Doanh thu theo khách hàng", "Xếp hạng nhà cung cấp theo sách bán");
-            int choice = input.readInt("Chọn: ");
-            try {
-                if (choice == 0) return;
-                if (choice < 1 || choice > 11) { System.out.println("Lựa chọn không hợp lệ."); continue; }
-                LocalDate[] range;
-                if (choice <= 5) range = InputHelper.range(input, choice);
-                else {
-                    int mode = input.readInt("Thời gian: 1. Hôm nay, 2. Ngày, 3. Tháng, 4. Năm, 5. Khoảng ngày, 6. Toàn bộ: ");
-                    range = mode == 6 ? new LocalDate[] { LocalDate.MIN, LocalDate.MAX } : InputHelper.range(input, mode);
-                }
-                summary(range[0], range[1], choice);
-            } catch (IllegalArgumentException | IllegalStateException | java.time.DateTimeException e) { System.out.println(e.getMessage()); }
+
+    void showReport(int choice) {
+        LocalDate[] range;
+        if (choice <= 5) range = InputHelper.range(input, choice);
+        else {
+            int mode = input.readInt("Thời gian: 1. Hôm nay, 2. Ngày, 3. Tháng, 4. Năm, 5. Khoảng ngày, 6. Toàn bộ: ");
+            range = mode == 6 ? new LocalDate[] { LocalDate.MIN, LocalDate.MAX } : InputHelper.range(input, mode);
         }
+        summary(range[0], range[1], choice);
     }
+
     public void summary(LocalDate from, LocalDate to, int mode) {
         Invoice[] invoices = filter(from, to);
         var quantities = new LinkedHashMap<String, Long>();
@@ -45,7 +37,7 @@ public class SalesReport {
             total = total.add(BigDecimal.valueOf(i.getTotal())); customers.add(i.getCustomer().getId());
             for (var d : i.getDetails()) {
                 units += d.getQuantity(); quantities.merge(d.getBookId(), (long) d.getQuantity(), Long::sum);
-                revenues.merge(d.getBookId(), BigDecimal.valueOf(d.getAmount()), BigDecimal::add);
+                revenues.merge(d.getBookId(), BigDecimal.valueOf(i.netAmount(d)), BigDecimal::add);
                 titles.put(d.getBookId(), d.getBookTitle());
             }
         }
@@ -94,7 +86,7 @@ public class SalesReport {
                 Sales sales = totals.getOrDefault(supplier, new Sales(0, BigDecimal.ZERO));
 
                 totals.put(supplier, new Sales(sales.quantity + detail.getQuantity(),
-                        sales.revenue.add(BigDecimal.valueOf(detail.getAmount()))));
+                        sales.revenue.add(BigDecimal.valueOf(invoice.netAmount(detail)))));
             }
         }
         System.out.println("XẾP HẠNG NHÀ CUNG CẤP (theo lần nhập gần nhất; dùng nguồn mặc định nếu chưa có nhật ký nhập)");

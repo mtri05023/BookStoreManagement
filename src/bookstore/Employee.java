@@ -1,6 +1,6 @@
 package bookstore;
 
-public class Employee implements Identifiable {
+public class Employee implements BookStore.Identifiable {
     private final String id;
     private String name;
     public String getId() { return id; }

@@ -24,30 +24,51 @@ public class StoreFile {
 
     public Path getPath() { return path; }
 
+    BookStore openOrCreate() throws IOException {
+        boolean firstRun = Files.notExists(path);
+        BookStore store = firstRun ? BookStore.create() : load();
+        if (firstRun) save(store);
+        store.useFile(this);
+        return store;
+    }
+
     public BookStore load() throws IOException {
         return StoreFile.decode(StoreFile.readLines(path));
     }
 
     public void save(BookStore state) throws IOException {
+        List<String> existing = null;
         if (java.nio.file.Files.exists(path)) {
-            var existing = StoreFile.readLines(path);
+            existing = StoreFile.readLines(path);
             // Validate before replacing: never seed or overwrite an empty/corrupt snapshot.
             StoreFile.decode(existing);
-            if (!existing.get(0).equals("VERSION|" + StoreFile.FILE_VERSION)) {
-                String version = existing.get(0).substring("VERSION|".length());
-                Path backup = path.resolveSibling(path.getFileName() + ".v" + version + ".bak");
-                if (java.nio.file.Files.exists(backup) && !java.util.Arrays.equals(
-                        java.nio.file.Files.readAllBytes(path), java.nio.file.Files.readAllBytes(backup))) {
-                    backup = path.resolveSibling(path.getFileName() + ".v" + version + "-" + java.util.UUID.randomUUID() + ".bak");
-                }
-                if (!java.nio.file.Files.exists(backup)) java.nio.file.Files.copy(path, backup);
-            }
         }
-        StoreFile.writeLinesAtomic(path, StoreFile.encode(Objects.requireNonNull(state)));
+        List<String> updated = StoreFile.encode(Objects.requireNonNull(state));
+        if (existing != null) {
+            if (existing.equals(updated)) return;
+            rotateBackups();
+        }
+        StoreFile.writeLinesAtomic(path, updated);
+    }
+
+    private void rotateBackups() throws IOException {
+        Path first = path.resolveSibling(path.getFileName() + ".bak.1");
+        Path second = path.resolveSibling(path.getFileName() + ".bak.2");
+        Path third = path.resolveSibling(path.getFileName() + ".bak.3");
+        Path staged = Files.createTempFile(path.toAbsolutePath().getParent(), ".bookstore-backup-", ".tmp");
+        try {
+            Files.copy(path, staged, StandardCopyOption.REPLACE_EXISTING);
+            Files.deleteIfExists(third);
+            if (Files.exists(second)) Files.move(second, third, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(first)) Files.move(first, second, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(staged, first, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(staged);
+        }
     }
     public static final String DEFAULT_EMPLOYEE_ID = "NV001";
     public static final String STORE_NAME = "CỬA HÀNG SÁCH";
-    public static final String FILE_VERSION = "4";
+    public static final String FILE_VERSION = "7";
     public static final Charset TEXT_CHARSET = StandardCharsets.UTF_8;
     public static final Path DATA_DIRECTORY = Path.of("data");
     public static final Path STORE_FILE = DATA_DIRECTORY.resolve("store.txt");
@@ -88,6 +109,7 @@ public class StoreFile {
     }
     public static List<String> encode(BookStore state) {
         List<String> lines = new ArrayList<>();
+        List<Payroll> currentPayrolls = state.getPayrolls();
         lines.add("VERSION|" + StoreFile.FILE_VERSION);
         lines.add("SETTING|LOW_STOCK|" + state.getLowStockThreshold());
         for (Book book : state.getBooks().getAll()) {
@@ -103,14 +125,28 @@ public class StoreFile {
         }
         for (Supplier supplier : state.getSuppliers().getAll())
             lines.add(String.join("|", "SUPPLIER", supplier.getId(), supplier.getName(), supplier.getPhone()));
+        for (Promotion promotion : state.getPromotions())
+            lines.add(String.join("|", "PROMOTION", promotion.getCode(), Integer.toString(promotion.getPercent()),
+                    Long.toString(promotion.getMinimumSubtotal()), promotion.getValidThrough().toString(),
+                    promotion.getName(), promotion.getStartsOn().toString(), Boolean.toString(promotion.isActive())));
+        for (String category : state.getCategories()) lines.add("CATEGORY|" + category);
+        for (WorkShift shift : state.getShifts()) lines.add(String.join("|", "SHIFT", shift.getId(),
+                shift.getEmployeeId(), shift.getDate().toString(), shift.getStart().toString(),
+                shift.getEnd().toString(), shift.getStatus().name()));
+        for (Payroll payroll : currentPayrolls) lines.add(String.join("|", "PAYROLL", payroll.getId(),
+                payroll.getEmployeeId(), payroll.getMonth().toString(), payroll.getMode().name(),
+                Double.toString(payroll.getRate()), Double.toString(payroll.getQuantity()), Double.toString(payroll.getAllowance()),
+                Double.toString(payroll.getDeduction()), Boolean.toString(payroll.isFinalized())));
         int details = 0;
         for (Invoice invoice : state.getInvoices().getAll()) {
             if (!invoice.isCompleted()) throw new IllegalStateException("File bán hàng chỉ lưu hóa đơn đã thanh toán.");
-            lines.add(String.join("|", "INVOICE", invoice.getId(), invoice.getCustomer().getId(),
+            String invoiceRow = String.join("|", "INVOICE", invoice.getId(), invoice.getCustomer().getId(),
                     invoice.getCustomerName(), invoice.getCustomerPhone(), invoice.getEmployee().getId(),
                     invoice.getEmployeeName(), invoice.getEmployeePosition(), invoice.getCreatedDate().toString(),
                     invoice.getCreatedAt().toString(), invoice.getPaidAt() == null ? "" : invoice.getPaidAt().toString(),
-                    invoice.getStatus().name()));
+                    invoice.getStatus().name());
+            invoiceRow += "|" + invoice.getPromotionCode() + "|" + invoice.getDiscount() + "|" + invoice.getShiftId();
+            lines.add(invoiceRow);
             for (InvoiceDetail detail : invoice.getDetails()) {
                 lines.add(String.join("|", "DETAIL", invoice.getId(), detail.getBookId(), detail.getBookTitle(),
                         Integer.toString(detail.getQuantity()), Double.toString(detail.getPrice())));
@@ -122,17 +158,23 @@ public class StoreFile {
                 Integer.toString(state.getCustomers().getAll().size()),
                 Integer.toString(state.getEmployees().getAll().size()),
                 Integer.toString(state.getInvoices().getAll().size()), Integer.toString(details), Integer.toString(state.getStockEvents().length),
-                Integer.toString(state.getSuppliers().getAll().size())));
+                Integer.toString(state.getSuppliers().getAll().size()), Integer.toString(state.getCategories().size()),
+                Integer.toString(state.getShifts().size()), Integer.toString(currentPayrolls.size())));
         return lines;
     }
 
     public static BookStore decode(List<String> lines) throws IOException {
         if (lines.size() < 2 || !(lines.get(0).equals("VERSION|1") || lines.get(0).equals("VERSION|2")
-                || lines.get(0).equals("VERSION|3") || lines.get(0).equals("VERSION|4"))) {
+                || lines.get(0).equals("VERSION|3") || lines.get(0).equals("VERSION|4")
+                || lines.get(0).equals("VERSION|5") || lines.get(0).equals("VERSION|6")
+                || lines.get(0).equals("VERSION|7"))) {
             throw new IOException("File rỗng, thiếu VERSION hoặc phiên bản không được hỗ trợ.");
         }
         boolean legacy = lines.get(0).equals("VERSION|1");
-        boolean version4 = lines.get(0).equals("VERSION|4");
+        boolean version7 = lines.get(0).equals("VERSION|7");
+        boolean version6 = lines.get(0).equals("VERSION|6") || version7;
+        boolean version5 = lines.get(0).equals("VERSION|5") || version6;
+        boolean version4 = lines.get(0).equals("VERSION|4") || version5;
         boolean timestamps = lines.get(0).equals("VERSION|3") || version4;
         List<Row> rows = new ArrayList<>();
         for (int i = 1; i < lines.size() - 1; i++) {
@@ -145,7 +187,11 @@ public class StoreFile {
                 case "CUSTOMER" -> 4;
                 case "EMPLOYEE" -> legacy ? 4 : 5;
                 case "SUPPLIER" -> 4;
-                case "INVOICE" -> timestamps ? 12 : 9;
+                case "PROMOTION" -> version5 ? 8 : version4 ? 5 : -1;
+                case "CATEGORY" -> version5 ? 2 : -1;
+                case "SHIFT" -> version5 ? 7 : -1;
+                case "PAYROLL" -> version7 ? 10 : version6 ? 9 : version5 ? 8 : -1;
+                case "INVOICE" -> version7 ? 15 : version4 && fields.length == 14 ? 14 : timestamps ? 12 : 9;
                 case "SETTING" -> 3;
                 default -> -1;
             };
@@ -183,6 +229,31 @@ public class StoreFile {
                             ? new Employee(f[1], f[2], f[3]) : new Employee(f[1], f[2], f[4], f[3]));
                     }
                     case "SUPPLIER" -> state.getSuppliers().add(new Supplier(f[1], f[2], f[3]));
+                    case "PROMOTION" -> {
+                        if (version5 && !f[7].equals("true") && !f[7].equals("false"))
+                            throw new IllegalArgumentException("Trạng thái khuyến mãi không hợp lệ.");
+                        state.restorePromotion(version5
+                                ? new Promotion(f[1], f[5], Integer.parseInt(f[2]), Long.parseLong(f[3]),
+                                    LocalDate.parse(f[6]), LocalDate.parse(f[4]), Boolean.parseBoolean(f[7]))
+                                : new Promotion(f[1], Integer.parseInt(f[2]), Long.parseLong(f[3]), LocalDate.parse(f[4])));
+                    }
+                    case "CATEGORY" -> state.restoreCategory(f[1]);
+                    case "SHIFT" -> state.restoreShift(new WorkShift(f[1], f[2], LocalDate.parse(f[3]),
+                            java.time.LocalTime.parse(f[4]), java.time.LocalTime.parse(f[5]), WorkShift.Status.valueOf(f[6])));
+                    case "PAYROLL" -> {
+                        var month = java.time.YearMonth.parse(f[3]);
+                        if (version6 && f[4].equals("SHIFT"))
+                            state.restorePayroll(new Payroll(f[1], f[2], month,
+                                    parseShiftCount(f[6]), Double.parseDouble(f[5]), version7 && parseBoolean(f[9])));
+                        else if (version6 && !f[4].equals("HOUR"))
+                            throw new IllegalArgumentException("Kiểu bảng lương không hợp lệ.");
+                        else {
+                            Payroll old = new Payroll(f[1], f[2], month,
+                                Double.parseDouble(f[version6 ? 5 : 4]), Double.parseDouble(f[version6 ? 6 : 5]),
+                                Double.parseDouble(f[version6 ? 7 : 6]), Double.parseDouble(f[version6 ? 8 : 7]));
+                            state.restorePayroll(version7 ? (parseBoolean(f[9]) ? old.finalized() : old) : old.finalized());
+                        }
+                    }
                     case "SOURCE" -> {
                         if (state.getBooks().findById(f[1]) == null || state.getSuppliers().findById(f[2]) == null || f[3].isBlank())
                             throw new IllegalArgumentException("Nguồn cung sách không hợp lệ.");
@@ -223,6 +294,11 @@ public class StoreFile {
             }
         }
         Set<String> detailKeys = new HashSet<>();
+        if (!version5) for (Book book : state.getBooks().getAll())
+            if (!book.getCategory().equals("Chưa phân loại") && state.getCategories().stream().noneMatch(c -> c.equalsIgnoreCase(book.getCategory())))
+                state.restoreCategory(book.getCategory());
+        if (version5) for (Book book : state.getBooks().getAll())
+            if (!book.getCategory().equals("Chưa phân loại")) state.requireCategory(book);
         int detailCount = 0;
         for (Row row : rows) {
             String[] f = row.fields;
@@ -246,20 +322,39 @@ public class StoreFile {
             }
         }
         try {
-            if (!version4 && state.getSuppliers().getAll().isEmpty()) BookStore.addDefaultSuppliers(state);
+            for (Row row : rows) {
+                String[] f = row.fields;
+                if (f[0].equals("INVOICE") && (f.length == 14 || f.length == 15) && !f[12].isBlank()) {
+                    drafts.get(normalizeId(f[1])).restorePromotion(f[12], Double.parseDouble(f[13]));
+                }
+                if (f[0].equals("INVOICE") && f.length == 15 && !f[14].isBlank()) {
+                    Invoice invoice = drafts.get(normalizeId(f[1]));
+                    WorkShift shift = state.getShifts().stream().filter(s -> s.hasId(f[14])).findFirst()
+                            .orElseThrow(() -> new IllegalArgumentException("Hóa đơn liên kết ca không tồn tại: " + f[14]));
+                    if (!shift.getEmployeeId().equalsIgnoreCase(invoice.getEmployee().getId())
+                            || !shift.getDate().equals(invoice.getCreatedDate())
+                            || invoice.getCreatedAt().toLocalTime().isBefore(shift.getStart())
+                            || !invoice.getCreatedAt().toLocalTime().isBefore(shift.getEnd()))
+                        throw new IllegalArgumentException("Hóa đơn liên kết sai ca.");
+                    invoice.setShiftId(shift.getId());
+                }
+            }
             for (Invoice invoice : drafts.values()) {
                 invoice.restorePaidAt(paidTimes.get(invoice.getId()));
                 state.getInvoices().add(invoice);
             }
             String[] end = lines.get(lines.size() - 1).split("\\|", -1);
-            if ((!legacy && !hasThreshold) || end.length != (version4 ? 8 : legacy ? 6 : 7) || !end[0].equals("END")
+            if ((!legacy && !hasThreshold) || end.length != (version5 ? 11 : version4 ? 8 : legacy ? 6 : 7) || !end[0].equals("END")
                     || Integer.parseInt(end[1]) != state.getBooks().getAll().size()
                     || Integer.parseInt(end[2]) != state.getCustomers().getAll().size()
                     || Integer.parseInt(end[3]) != state.getEmployees().getAll().size()
                     || Integer.parseInt(end[4]) != state.getInvoices().getAll().size()
                     || Integer.parseInt(end[5]) != detailCount
                     || (!legacy && Integer.parseInt(end[6]) != state.getStockEvents().length)
-                    || (version4 && Integer.parseInt(end[7]) != state.getSuppliers().getAll().size())) {
+                    || (version4 && Integer.parseInt(end[7]) != state.getSuppliers().getAll().size())
+                    || (version5 && (Integer.parseInt(end[8]) != state.getCategories().size()
+                        || Integer.parseInt(end[9]) != state.getShifts().size()
+                        || Integer.parseInt(end[10]) != state.storedPayrolls().size()))) {
                 throw new IllegalArgumentException("Thiếu END hoặc số bản ghi không khớp.");
             }
         } catch (RuntimeException e) {
@@ -269,6 +364,18 @@ public class StoreFile {
     }
 
     private static String normalizeId(String id) { return id.trim().toUpperCase(Locale.ROOT); }
+
+    private static int parseShiftCount(String value) {
+        double count = Double.parseDouble(value);
+        if (!Double.isFinite(count) || count < 0 || count > Integer.MAX_VALUE || count != Math.rint(count))
+            throw new IllegalArgumentException("Số ca trong bảng lương không hợp lệ.");
+        return (int) count;
+    }
+
+    private static boolean parseBoolean(String value) {
+        if (!value.equals("true") && !value.equals("false")) throw new IllegalArgumentException("Trạng thái bảng lương không hợp lệ.");
+        return Boolean.parseBoolean(value);
+    }
 
     private static IOException invalidRow(Row row, RuntimeException cause) {
         return new IOException("Dữ liệu lỗi ở dòng " + row.number + ": " + cause.getMessage(), cause);

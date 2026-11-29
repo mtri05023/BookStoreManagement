@@ -6,7 +6,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
-public class Invoice implements Identifiable {
+public class Invoice implements BookStore.Identifiable {
     private final String id;
     private final Customer customer;
     private final Employee employee;
@@ -21,6 +21,9 @@ public class Invoice implements Identifiable {
     private Status status = Status.DRAFT;
     private final LocalDateTime createdAt;
     private LocalDateTime paidAt;
+    private String promotionCode = "";
+    private double discount;
+    private String shiftId = "";
 
     public Invoice(String id, Customer customer, Employee employee) {
         this(id, customer, employee, LocalDateTime.now());
@@ -60,7 +63,7 @@ public class Invoice implements Identifiable {
     public void addDetail(InvoiceDetail detail) {
         if (status != Status.DRAFT) throw new IllegalStateException("Chỉ được sửa hóa đơn đang lập.");
         Objects.requireNonNull(detail);
-        if (!Double.isFinite(getTotal() + detail.getAmount())) {
+        if (!Double.isFinite(getSubtotal() + detail.getAmount())) {
             throw new IllegalArgumentException("Tổng hóa đơn vượt giới hạn.");
         }
         if (detailCount == details.length) details = Arrays.copyOf(details, details.length * 2);
@@ -68,11 +71,14 @@ public class Invoice implements Identifiable {
     }
 
     public void complete() {
+        complete(LocalDateTime.now());
+    }
+    void complete(LocalDateTime time) {
         if (status == Status.PAID) return;
         if (status == Status.CANCELLED) throw new IllegalStateException("Không được thanh toán hóa đơn đã hủy.");
         if (detailCount == 0) throw new IllegalStateException("Hóa đơn không được rỗng.");
         if (!Double.isFinite(getTotal()) || getTotal() <= 0) throw new IllegalStateException("Tổng tiền không hợp lệ.");
-        LocalDateTime time = LocalDateTime.now();
+        Objects.requireNonNull(time);
         if (time.isBefore(createdAt)) throw new IllegalStateException("Ngày giờ lập hóa đơn nằm trong tương lai.");
         paidAt = time;
         status = Status.PAID;
@@ -91,7 +97,39 @@ public class Invoice implements Identifiable {
         status = Status.PAID;
     }
 
-    public double getTotal() {
+    public String getPromotionCode() { return promotionCode; }
+    public double getDiscount() { return discount; }
+    public String getShiftId() { return shiftId; }
+    void setShiftId(String id) {
+        if (status != Status.DRAFT) throw new IllegalStateException("Chỉ được gắn ca cho hóa đơn đang lập.");
+        shiftId = id == null || id.isBlank() ? "" : InputHelper.id(id);
+    }
+
+    void applyPromotion(Promotion promotion) {
+        setPromotion(promotion.getCode(), promotion.discountFor(getSubtotal(), createdDate));
+    }
+
+    void setPromotion(String code, double amount) {
+        if (amount > 10_000) throw new IllegalArgumentException("Mỗi mã khuyến mãi chỉ giảm tối đa 10.000 VNĐ.");
+        restorePromotion(code, amount);
+    }
+
+    void restorePromotion(String code, double amount) {
+        if (status != Status.DRAFT) throw new IllegalStateException("Chỉ được sửa hóa đơn đang lập.");
+        if (!Double.isFinite(amount) || amount <= 0 || amount >= getSubtotal())
+            throw new IllegalArgumentException("Tiền giảm giá không hợp lệ.");
+        promotionCode = Promotion.normalizeCode(code);
+        discount = amount;
+    }
+
+    public double getTotal() { return getSubtotal() - discount; }
+
+    double netAmount(InvoiceDetail detail) {
+        if (discount == 0) return detail.getAmount();
+        return detail.getAmount() * (getTotal() / getSubtotal());
+    }
+
+    public double getSubtotal() {
         double total = 0;
         for (int i = 0; i < detailCount; i++) total += details[i].getAmount();
         return total;

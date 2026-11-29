@@ -60,9 +60,11 @@ public class AccountList {
     public AccountList() { }
     private StoreFile file;
     private EmployeeList employees;
-    void configure(StoreFile file, EmployeeList employees) {
+    private BookStore workSchedule;
+    void configure(StoreFile file, EmployeeList employees, BookStore workSchedule) {
         this.file = file;
         this.employees = employees;
+        this.workSchedule = workSchedule;
     }
     public AccountList repository() {
         AccountList.require(AccountList.Permission.MANAGE_ACCOUNTS);
@@ -169,6 +171,12 @@ public class AccountList {
     private Account currentAccount;
     public void login(Account account) {
         if (account == null || !account.isActive()) throw new IllegalArgumentException("Tài khoản không hoạt động.");
+        if (account.getRole() == Account.Role.EMPLOYEE) {
+            if (employees == null || employees.findById(account.getEmployeeId()) == null)
+                throw new IllegalArgumentException("Tài khoản " + account.getUsername() + " không liên kết hồ sơ nhân viên hợp lệ: " + account.getEmployeeId());
+            if (workSchedule == null || workSchedule.findWorkingShift(account.getEmployeeId(), workSchedule.now()) == null)
+                throw new IllegalArgumentException("Bạn chưa được phân ca vào thời điểm này");
+        }
         currentAccount = account;
     }
     public Account loggedInAccount() { return currentAccount; }
@@ -181,6 +189,23 @@ public class AccountList {
     public static void enable(AccountList manager) { session = java.util.Objects.requireNonNull(manager); }
     public static Account currentAccount() { return session == null ? null : session.loggedInAccount(); }
     public static boolean isAdmin() { return currentAccount() != null && currentAccount().getRole() == Account.Role.ADMIN; }
+    static String shiftAccountProblem(String employeeId) {
+        if (session == null) return "Chưa có danh sách tài khoản để kiểm tra nhân viên " + employeeId + ".";
+        var linked = session.getAll().stream().filter(a -> a.getEmployeeId().equalsIgnoreCase(employeeId)).toList();
+        for (Account account : linked) if (account.getRole() == Account.Role.ADMIN && account.isActive())
+            return "Nhân viên " + employeeId + " liên kết tài khoản Admin đang hoạt động '" + account.getUsername() + "'; không được phân ca.";
+        if (linked.isEmpty()) return "Nhân viên " + employeeId + " chưa có tài khoản nhân viên liên kết.";
+        if (linked.stream().anyMatch(a -> a.getRole() == Account.Role.ADMIN)
+                && linked.stream().noneMatch(a -> a.getRole() == Account.Role.EMPLOYEE && a.isActive()))
+            return "Nhân viên " + employeeId + " chỉ có tài khoản Admin; không được phân ca.";
+        if (linked.stream().noneMatch(a -> a.getRole() == Account.Role.EMPLOYEE && a.isActive()))
+            return "Tài khoản nhân viên liên kết với " + employeeId + " đang bị khóa.";
+        return null;
+    }
+    static void requireShiftAccount(String employeeId) {
+        String problem = shiftAccountProblem(employeeId);
+        if (problem != null) throw new IllegalArgumentException(problem);
+    }
     public static void require(Permission permission) {
         Account account = currentAccount();
         if (account == null || !account.isActive()) throw new SecurityException("Vui lòng đăng nhập để sử dụng chức năng.");
@@ -191,14 +216,176 @@ public class AccountList {
                     MANAGE_INVENTORY, MANAGE_SUPPLIERS, VIEW_REPORTS, MANAGE_ACCOUNTS -> account.getRole() == Account.Role.ADMIN;
         };
         if (!allowed) throw new SecurityException("Tài khoản " + account.getRole() + " không có quyền thực hiện thao tác này.");
+        if (account.getRole() == Account.Role.EMPLOYEE && session.workSchedule != null
+                && switch (permission) {
+                    case READ_BOOKS, READ_CUSTOMERS, MANAGE_CUSTOMERS, CREATE_INVOICE, VIEW_INVENTORY -> true;
+                    default -> false;
+                }) session.workSchedule.requireWorkingShift(account.getEmployeeId(), session.workSchedule.now());
     }
     public Account login(String username, char[] password) {
         Account account = findByUsername(username == null ? "" : username.trim().toLowerCase(Locale.ROOT));
-        if (account == null || !account.isActive() || !Account.verify(password, account.getPasswordHash())
-                || (account.getRole() == Account.Role.EMPLOYEE && employees != null
-                    && employees.findById(account.getEmployeeId()) == null))
+        if (account == null || !account.isActive() || !Account.verify(password, account.getPasswordHash()))
             throw new IllegalArgumentException("Tên đăng nhập hoặc mật khẩu không đúng, hoặc tài khoản đã bị khóa.");
         login(account);
         return account;
+    }
+
+    private InputHelper input;
+
+    void bindConsole(InputHelper input) {
+        this.input = input;
+    }
+
+    void bootstrapAdmin() throws IOException {
+        if (this.getAll().isEmpty()) {
+            System.out.println("Thiết lập Admin đầu tiên (mật khẩu tối thiểu 3 ký tự).");
+            while (this.getAll().isEmpty()) {
+                String username = input.read("Tên đăng nhập Admin (3-32 ký tự): ");
+                char[] password = input.readPassword("Mật khẩu Admin: ");
+                char[] confirmation = input.readPassword("Nhập lại mật khẩu Admin: ");
+                try {
+                    if (!Arrays.equals(password, confirmation)) {
+                        System.out.println("Mật khẩu xác nhận không khớp.");
+                        continue;
+                    }
+                    String managerId = employees.getAll().stream()
+                            .filter(employee -> employee.getPosition().equalsIgnoreCase("Quản lý"))
+                            .map(Employee::getId).findFirst().orElse("");
+                    this.bootstrapAdmin(username, password, managerId);
+                } finally {
+                    Arrays.fill(password, '\0');
+                    Arrays.fill(confirmation, '\0');
+                }
+            }
+        }
+    }
+
+    Account login(String username) throws IOException {
+        char[] password = input.readPassword("Mật khẩu: ");
+        Account account;
+        try {
+            account = this.login(username, password);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+        System.out.println("Đăng nhập thành công. Xin chào " + account.getUsername() + " (" + account.getRole() + ").");
+        if (account.mustChangePassword()) forcePasswordChange();
+        return account;
+    }
+
+    void logoutFromMenu() {
+        this.logout();
+        System.out.println("Đã đăng xuất.");
+    }
+
+    private void forcePasswordChange() throws IOException {
+        System.out.println("Bạn phải đổi mật khẩu tạm trước khi sử dụng hệ thống.");
+        while (true) {
+            char[] oldPassword = input.readPassword("Mật khẩu tạm hiện tại: ");
+            char[] next = input.readPassword("Mật khẩu mới (3-128 ký tự): ");
+            char[] confirm = input.readPassword("Nhập lại mật khẩu mới: ");
+            try {
+                if (!Arrays.equals(next, confirm)) { System.out.println("Mật khẩu xác nhận không khớp."); continue; }
+                this.updateOwnPassword(oldPassword, next, this);
+                System.out.println("Đã đổi mật khẩu.");
+                return;
+            } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+            finally { Arrays.fill(oldPassword, '\0'); Arrays.fill(next, '\0'); Arrays.fill(confirm, '\0'); }
+        }
+    }
+
+    void changePassword() {
+        while (true) {
+            char[] oldPassword = input.readPassword("Mật khẩu hiện tại: ");
+            char[] next = input.readPassword("Mật khẩu mới (3-128 ký tự): ");
+            char[] confirm = input.readPassword("Nhập lại mật khẩu mới: ");
+            try {
+                if (!Arrays.equals(next, confirm)) { System.out.println("Mật khẩu xác nhận không khớp."); continue; }
+                this.updateOwnPassword(oldPassword, next, this);
+                System.out.println("Đổi mật khẩu thành công.");
+                return;
+            } catch (IllegalArgumentException | IOException e) { System.out.println("Không thể đổi mật khẩu: " + e.getMessage()); }
+            finally { Arrays.fill(oldPassword, '\0'); Arrays.fill(next, '\0'); Arrays.fill(confirm, '\0'); }
+        }
+    }
+
+    void resetEmployeePassword() throws IOException {
+        String id = input.read("Mã tài khoản nhân viên: ");
+        char[] password = readConfirmedPassword();
+        try {
+            this.resetEmployeePassword(id, password);
+            System.out.println("Đã đặt mật khẩu mới cho tài khoản.");
+        } finally { Arrays.fill(password, '\0'); }
+    }
+
+    void lockAccount() throws IOException {
+        this.setActive(input.read("Mã tài khoản cần khóa: "), false);
+        System.out.println("Đã khóa tài khoản.");
+    }
+
+    void unlockAccount() throws IOException {
+        this.setActive(input.read("Mã tài khoản cần mở khóa: "), true);
+        System.out.println("Đã mở khóa tài khoản.");
+    }
+
+    void listAccounts() {
+        for (Account account : this.repository().getAll()) printAccount(account);
+    }
+    void findAccount() {
+        while (true) {
+            String key = input.read("Mã hoặc tên đăng nhập (0 để quay lại): ");
+            if (key.equals("0")) return;
+            if (key.isBlank()) { System.out.println("Vui lòng nhập mã hoặc tên đăng nhập."); continue; }
+            Account account = this.repository().findById(key);
+            if (account == null) account = this.repository().findByUsername(key);
+            if (account != null) { printAccount(account); return; }
+            System.out.println("Sai mã hoặc tên đăng nhập tài khoản. Vui lòng nhập lại.");
+        }
+    }
+    private void printAccount(Account account) {
+        System.out.printf("%s | %-20s | %-8s | nhân viên: %-8s | %s | %s%n", account.getId(), account.getUsername(),
+                account.getRole(), account.getEmployeeId().isBlank() ? "-" : account.getEmployeeId(),
+                account.isActive() ? "Hoạt động" : "Đã khóa", account.mustChangePassword() ? "Cần đổi mật khẩu" : "");
+    }
+    void createEmployeeAccount() throws IOException {
+        String employeeId = input.readExistingCode("NV", "Mã nhân viên: ");
+        Employee employee = employees.findById(employeeId);
+        if (employee == null) throw new IllegalArgumentException("Không tìm thấy nhân viên.");
+        String username = input.read("Tên đăng nhập mới: ");
+        char[] password = readConfirmedPassword();
+        try {
+            Account created = this.createEmployee(username, employeeId, employee, password);
+            System.out.println("Tạo tài khoản thành công: " + created.getId());
+        } finally { Arrays.fill(password, '\0'); }
+    }
+    private char[] readConfirmedPassword() {
+        while (true) {
+            char[] password = input.readPassword("Mật khẩu (3-128 ký tự): ");
+            char[] confirmation = input.readPassword("Nhập lại mật khẩu: ");
+            if (Arrays.equals(password, confirmation)) {
+                Arrays.fill(confirmation, '\0');
+                return password;
+            }
+            Arrays.fill(password, '\0');
+            Arrays.fill(confirmation, '\0');
+            System.out.println("Mật khẩu xác nhận không khớp. Vui lòng nhập lại.");
+        }
+    }
+    void updateAccount() throws IOException {
+        String id = input.read("Mã tài khoản cần sửa: ");
+        Account current = this.repository().findById(id);
+        if (current == null) throw new IllegalArgumentException("Không tìm thấy tài khoản.");
+        String username = input.read("Tên đăng nhập mới: ");
+        System.out.println("1. ADMIN\n2. EMPLOYEE");
+        int choice = input.readInt("Vai trò mới: ");
+        Account.Role role = switch (choice) { case 1 -> Account.Role.ADMIN; case 2 -> Account.Role.EMPLOYEE;
+            default -> throw new IllegalArgumentException("Vai trò không hợp lệ."); };
+        String employeeId = current.getEmployeeId(); Employee linked = null;
+        if (role == Account.Role.EMPLOYEE) {
+            employeeId = input.readExistingCode("NV", "Mã nhân viên liên kết: ");
+            linked = employees.findById(employeeId);
+        }
+        this.updateAccount(id, username, role, employeeId, linked);
+        System.out.println("Đã cập nhật tài khoản.");
     }
 }

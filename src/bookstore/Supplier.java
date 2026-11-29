@@ -1,6 +1,6 @@
 package bookstore;
 
-public class Supplier implements Identifiable {
+public class Supplier implements BookStore.Identifiable {
     private final String id;
     private String name;
     private String phone;

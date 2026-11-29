@@ -8,7 +8,7 @@ import javax.crypto.spec.PBEKeySpec;
 import java.util.Locale;
 import java.util.Objects;
 
-public class Account implements Identifiable {
+public class Account implements BookStore.Identifiable {
     private final String id;
     private final String username;
     private String passwordHash;

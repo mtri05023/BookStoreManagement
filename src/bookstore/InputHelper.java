@@ -1,9 +1,13 @@
 package bookstore;
 
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Base64;
 import java.util.Locale;
 import java.util.Scanner;
 
@@ -138,9 +142,9 @@ public class InputHelper {
         System.out.println("0. " + zero);
     }
     public static void books(Book[] books) {
-        System.out.printf("%-10s %-28s %-24s %12s %12s %8s%n", "Mã", "Tên sách", "Tác giả", "Giá nhập", "Giá bán", "Tồn kho");
-        for (Book b : books) System.out.printf("%-10s %-28s %-24s %12s %12.0f %8d%n",
-                b.getId(), b.getTitle(), b.getAuthor(), b.getPurchasePrice() == 0 ? "Chưa có" : String.format("%.0f", b.getPurchasePrice()), b.getPrice(), b.getQuantity());
+        System.out.printf("%-10s %-28s %-24s %-20s %12s %12s %8s%n", "Mã", "Tên sách", "Tác giả", "Thể loại", "Giá nhập", "Giá bán", "Tồn kho");
+        for (Book b : books) System.out.printf("%-10s %-28s %-24s %-20s %12s %12.0f %8d%n",
+                b.getId(), b.getTitle(), b.getAuthor(), b.getCategory(), b.getPurchasePrice() == 0 ? "Chưa có" : String.format("%.0f", b.getPurchasePrice()), b.getPrice(), b.getQuantity());
         if (books.length == 0) System.out.println("Không tìm thấy sách phù hợp.");
         else System.out.println("Số sách hiển thị: " + books.length);
     }
@@ -156,10 +160,12 @@ public class InputHelper {
                 ? "Không có trong dữ liệu cũ" : i.getPaidAt().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss"))));
         System.out.println("Khách hàng: " + i.getCustomer().getId() + " - " + i.getCustomerName() + " | SĐT: " + i.getCustomerPhone());
         System.out.println("Nhân viên: " + i.getEmployee().getId() + " - " + i.getEmployeeName() + " | Chức vụ: " + i.getEmployeePosition());
+        if (!i.getShiftId().isBlank()) System.out.println("Mã ca: " + i.getShiftId());
         System.out.printf("%-10s %-28s %8s %12s %14s%n", "Mã sách", "Tên sách", "Số lượng", "Đơn giá", "Thành tiền");
         for (var d : i.getDetails()) System.out.printf("%-10s %-28s %8d %12.0f %14.0f%n",
                 d.getBookId(), d.getBookTitle(), d.getQuantity(), d.getPrice(), d.getAmount());
-        System.out.printf("Tổng tiền: %,.0f VNĐ%nGiảm giá: 0 VNĐ%n%s: %,.0f VNĐ%n", i.getTotal(),
+        if (!i.getPromotionCode().isEmpty()) System.out.println("Mã khuyến mãi: " + i.getPromotionCode());
+        System.out.printf("Tổng tiền: %,.0f VNĐ%nGiảm giá: %,.0f VNĐ%n%s: %,.0f VNĐ%n", i.getSubtotal(), i.getDiscount(),
                 i.isCompleted() ? "Tổng tiền đã thanh toán" : "Số tiền phải thanh toán", i.getTotal());
     }
     public static LocalDate[] range(InputHelper in, int mode) {
@@ -186,5 +192,37 @@ public class InputHelper {
         int year = in.readInt("Năm (1..9999): ");
         if (year < 1 || year > 9999) throw new IllegalArgumentException("Năm phải trong 1..9999.");
         return year;
+    }
+
+    static void configureConsole() {
+        if (System.getProperty("os.name", "").startsWith("Windows")) {
+            try {
+                // Java launches child processes without a console on Windows.
+                // Attach to this JVM's console before changing its input/output code pages.
+                String setup = "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; "
+                        + "public static class BookStoreConsole { "
+                        + "[DllImport(\"kernel32.dll\")] public static extern bool FreeConsole(); "
+                        + "[DllImport(\"kernel32.dll\")] public static extern bool AttachConsole(uint id); "
+                        + "[DllImport(\"kernel32.dll\")] public static extern bool SetConsoleCP(uint cp); "
+                        + "[DllImport(\"kernel32.dll\")] public static extern bool SetConsoleOutputCP(uint cp); }'; "
+                        + "[BookStoreConsole]::FreeConsole() | Out-Null; "
+                        + "[BookStoreConsole]::AttachConsole([uint32]::MaxValue) | Out-Null; "
+                        + "[BookStoreConsole]::SetConsoleCP(65001) | Out-Null; "
+                        + "[BookStoreConsole]::SetConsoleOutputCP(65001) | Out-Null";
+                String encodedSetup = Base64.getEncoder().encodeToString(
+                        setup.getBytes(StandardCharsets.UTF_16LE));
+                new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive",
+                        "-EncodedCommand", encodedSetup)
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start().waitFor();
+            } catch (IOException e) {
+                // Redirected streams and non-Windows consoles still use UTF-8 below.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        System.setOut(new PrintStream(System.out, true, StandardCharsets.UTF_8));
+        System.setErr(new PrintStream(System.err, true, StandardCharsets.UTF_8));
     }
 }

@@ -1,6 +1,6 @@
 package bookstore;
 
-public abstract class Book implements Identifiable {
+public abstract class Book implements BookStore.Identifiable {
     private final String id;
     private String title;
     private String author;
@@ -53,8 +53,8 @@ public abstract class Book implements Identifiable {
 
     @Override
     public String toString() {
-        return String.format("%-8s %-25s %-20s %10.0f %6d",
-                id, title, author, price, quantity);
+        return String.format("%-8s %-25s %-20s %-20s %10.0f %6d",
+                id, title, author, getCategory(), price, quantity);
     }
     public static Book create(String id, String title, String author, double price, int quantity) {
         return new UnclassifiedBook(id, title, author, price, quantity);
@@ -71,5 +71,26 @@ public abstract class Book implements Identifiable {
         Book book = restore(id, title, author, category, price, quantity);
         book.setPrices(cost, price);
         return book;
+    }
+
+    private static final class CategorizedBook extends Book {
+        private final String category;
+
+        public CategorizedBook(String id, String title, String author, String category, double price, int quantity) {
+            super(id, title, author, price, quantity);
+            this.category = InputHelper.text(category, "Thể loại");
+        }
+
+        @Override
+        public String getCategory() { return category; }
+    }
+
+    private static final class UnclassifiedBook extends Book {
+        public UnclassifiedBook(String id, String title, String author, double price, int quantity) {
+            super(id, title, author, price, quantity);
+        }
+
+        @Override
+        public String getCategory() { return "Chưa phân loại"; }
     }
 }
